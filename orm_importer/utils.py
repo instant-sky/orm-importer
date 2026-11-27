@@ -129,11 +129,11 @@ def get_opposite_edge_pairs(edges: List[model.Edge], node_to_remove: model.Node)
         else:
             node_map.append((e.node_b, e))
 
-    node_map.sort(key=lambda t: t[0].geo_node.geo_point.x)
-    top_left = max(node_map[:2], key=lambda t: t[0].geo_node.geo_point.y)[1]
-    bottom_left = min(node_map[:2], key=lambda t: t[0].geo_node.geo_point.y)[1]
-    top_right = max(node_map[2:], key=lambda t: t[0].geo_node.geo_point.y)[1]
-    bottom_right = min(node_map[2:], key=lambda t: t[0].geo_node.geo_point.y)[1]
+    node_map.sort(key=lambda t: t[0].geo_node.x)
+    top_left = max(node_map[:2], key=lambda t: t[0].geo_node.y)[1]
+    bottom_left = min(node_map[:2], key=lambda t: t[0].geo_node.y)[1]
+    top_right = max(node_map[2:], key=lambda t: t[0].geo_node.y)[1]
+    bottom_right = min(node_map[2:], key=lambda t: t[0].geo_node.y)[1]
 
     return (top_left, bottom_right), (bottom_left, top_right)
 
@@ -148,8 +148,6 @@ def merge_edges(e1: model.Edge, e2: model.Edge, node_to_remove: model.Node):
     second_node.remove_edge_to_node(node_to_remove)
     edge = Edge(first_node, second_node)
     edge.maximum_speed = min(e1.maximum_speed, e2.maximum_speed)
-    first_node.connected_edges.append(edge)
-    second_node.connected_edges.append(edge)
     edge.signals = e1.signals + e2.signals
     edge.intermediate_geo_nodes = e1.intermediate_geo_nodes + e2.intermediate_geo_nodes
     edge.update_length()

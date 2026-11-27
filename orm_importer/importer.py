@@ -57,6 +57,7 @@ class ORMImporter:
         self.node_data: dict[str, OverpyNode] = {}
         self.ways: dict[str, List[overpy.Way]] = defaultdict(list)
         self.paths: dict[tuple[Optional[Any], Optional[Any]], List[List]] = defaultdict(list)
+        self._crossing_pairings: dict[int, dict[int, int]] = {}
         first_url = overpass_url or os.environ.get("OVERPASS_URL", OVERPASS_URLS[0])
         self.overpass_urls = [first_url] + [u for u in OVERPASS_URLS if u != first_url]
         self.api = create_overpass_with_url(first_url)
@@ -154,24 +155,91 @@ class ORMImporter:
             return None, path, common_tags
 
         distinct_edges = [e for e in self.graph.edges(node_to_id) if not is_same_edge(e, edge)]
+        if not distinct_edges:
+            raise Exception(f"Could not determine next edge to follow for node {node_to_id}.")
+        if len(distinct_edges) == 3:
+            # Railway crossing or slip switch (degree 4). Continue on the track paired with the
+            # one we came from. The pairing is fixed per node, so walking in the opposite
+            # direction takes the same route and no duplicate edges are created.
+            partner = self._crossing_pairing(node_to_id)[node.id]
+            return self._get_next_top_node(node_to, (node_to_id, partner), path, common_tags)
         if len(distinct_edges) != 1:
-            # This usually happens for railway crossings. We can try to find the correct edge by
+            # Fallback for nodes with an even higher degree. We can try to find the correct edge by
             # checking in which direction the way that we are on continues
             ways_a = set(self.ways[str(node.id)])
             ways_b = set(self.ways[str(node_to_id)])
             common_ways = ways_a.intersection(ways_b)
             if len(common_ways) == 1:
                 way = common_ways.pop()
-                for edge in distinct_edges:
-                    if edge[0] in way._node_ids and edge[1] in way._node_ids:
-                        return self._get_next_top_node(node_to, edge, path, common_tags)
-                raise Exception(
-                    f"{len(distinct_edges)}Could not determine next edge to follow for node {node_to_id}."
-                )
-            raise Exception(f"Could not determine next edge to follow for node {node_to_id}.")
+                for candidate in distinct_edges:
+                    if candidate[0] in way._node_ids and candidate[1] in way._node_ids:
+                        return self._get_next_top_node(node_to, candidate, path, common_tags)
+            # The way we are on ends here (e.g. slip switches or crossings where the ways are
+            # split at the crossing node), so continue on the straightest edge instead
+            next_edge = self._straightest_edge(node, node_to, distinct_edges)
+            print(
+                f"Ambiguous continuation at node {node_to_id} "
+                f"({len(distinct_edges)} candidates), following straightest edge {next_edge}."
+            )
+            return self._get_next_top_node(node_to, next_edge, path, common_tags)
 
         next_edge = distinct_edges[0]
         return self._get_next_top_node(node_to, next_edge, path, common_tags)
+
+    @staticmethod
+    def _bearing(a, b) -> float:
+        # planar approximation, good enough for the short distances between OSM nodes
+        cos_lat = math.cos(math.radians(float(a.lat)))
+        return math.atan2(float(b.lat - a.lat), float(b.lon - a.lon) * cos_lat)
+
+    @staticmethod
+    def _angle_diff(a: float, b: float) -> float:
+        diff = a - b
+        return abs(math.atan2(math.sin(diff), math.cos(diff)))
+
+    def _crossing_pairing(self, node_id) -> dict:
+        """For a node with exactly 4 neighbours (crossing, slip switch), split the neighbours
+        into two pairs that are passed straight through. Returns neighbour -> paired neighbour.
+        Prefers an OSM way passing through the node, otherwise the straightest pairing."""
+        if node_id in self._crossing_pairings:
+            return self._crossing_pairings[node_id]
+        neighbours = list(self.graph.neighbors(node_id))
+        center = self.node_data[node_id]
+        pairing = None
+        for way in self.ways[str(node_id)]:
+            ids = way._node_ids
+            for idx in range(1, len(ids) - 1):
+                if ids[idx] == node_id and ids[idx - 1] in neighbours and ids[idx + 1] in neighbours:
+                    pair = (ids[idx - 1], ids[idx + 1])
+                    rest = [n for n in neighbours if n not in pair]
+                    pairing = (pair, tuple(rest))
+                    break
+            if pairing:
+                break
+        if pairing is None:
+            bearings = {n: self._bearing(center, self.node_data[n]) for n in neighbours}
+            a, b, c, d = neighbours
+            candidates = [((a, b), (c, d)), ((a, c), (b, d)), ((a, d), (b, c))]
+
+            def total_deviation(candidate):
+                # deviation from going straight through, i.e. from bearings 180 degrees apart
+                return sum(math.pi - self._angle_diff(bearings[x], bearings[y]) for x, y in candidate)
+
+            pairing = min(candidates, key=total_deviation)
+        result = {}
+        for x, y in pairing:
+            result[x], result[y] = y, x
+        self._crossing_pairings[node_id] = result
+        return result
+
+    def _straightest_edge(self, node_from, node_via, candidates):
+        """Return the candidate edge (starting at node_via) that deviates least from the
+        direction node_from -> node_via."""
+        in_angle = self._bearing(node_from, node_via)
+        return min(
+            candidates,
+            key=lambda c: self._angle_diff(self._bearing(node_via, self.node_data[c[1]]), in_angle),
+        )
 
     def _add_geo_nodes(self, path, top_edge: Edge):
         for idx, node_id in enumerate(path):
