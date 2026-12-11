@@ -12,7 +12,7 @@ from yaramo.additional_signal import (AdditionalSignal, AdditionalSignalZs2,
                                       AdditionalSignalZs2v,
                                       AdditionalSignalZs3,
                                       AdditionalSignalZs3v)
-from yaramo.edge import Edge
+from yaramo.edge import Edge, Electrification, RailwayUsage
 from yaramo.signal import SignalState
 
 
@@ -146,7 +146,12 @@ def merge_edges(e1: model.Edge, e2: model.Edge, node_to_remove: model.Node):
     second_node = e2.node_a if e2.node_b == node_to_remove else e2.node_b
     first_node.remove_edge_to_node(node_to_remove)
     second_node.remove_edge_to_node(node_to_remove)
-    edge = Edge(first_node, second_node)
+    
+    shared_attributes = {
+        attr: getattr(e1, attr) if getattr(e1, attr) == getattr(e2, attr) else None
+        for attr in ("name", "railway_route_number", "gauge", "electrification", "usage")
+    }
+    edge = Edge(first_node, second_node, **shared_attributes)
     edge.maximum_speed = min(e1.maximum_speed, e2.maximum_speed)
     edge.signals = e1.signals + e2.signals
     edge.intermediate_geo_nodes = e1.intermediate_geo_nodes + e2.intermediate_geo_nodes
@@ -274,3 +279,55 @@ def get_additional_signals(signal: Node) -> List[AdditionalSignal]:
         )
         additional_signals.append(additional_signal)
     return additional_signals
+
+
+_ELECTRIFICATION = {
+    "no": Electrification.NOT_ELECTRIFIED,
+    "contact_line": Electrification.CONTACT_LINE,
+    "rail": Electrification.RAIL,
+    "4th_rail": Electrification.FOURTH_RAIL,
+    "yes": Electrification.ELECTRIFIED,
+}
+_SERVICE_USAGE = {
+    "siding": RailwayUsage.SIDING,
+    "yard": RailwayUsage.YARD,
+    "crossover": RailwayUsage.CROSSOVER,
+    "spur": RailwayUsage.SPUR,
+}
+_USAGE = {
+    "main": RailwayUsage.MAIN,
+    "branch": RailwayUsage.BRANCH,
+}
+
+
+def _parse_int(value) -> int | None:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_electrification(value) -> Electrification | None:
+    if value is None:
+        return None
+    if value in _ELECTRIFICATION:
+        return _ELECTRIFICATION[value]
+    systems = [_ELECTRIFICATION.get(v.strip()) for v in value.split(";")]
+    # several electrification systems (e.g. "contact_line;rail"): electrified, but not a single system
+    if len(systems) > 1 and all(s is not None and s != Electrification.NOT_ELECTRIFIED for s in systems):
+        return Electrification.ELECTRIFIED
+    return None
+
+
+def edge_attributes_from_tags(tags: dict | None) -> dict:
+    """Maps OSM way tags to the semantic attributes of a yaramo Edge. Unknown or unparsable values become None."""
+    tags = tags or {}
+    usage = _SERVICE_USAGE.get(tags.get("service")) or _USAGE.get(tags.get("usage"))
+    return {
+        "name": tags.get("name"),
+        "maximum_speed": _parse_int(tags.get("maxspeed")),
+        "railway_route_number": _parse_int(tags.get("ref")),
+        "gauge": _parse_int(tags.get("gauge")),  # multi-gauge values like "1435;1000" are not parsed
+        "electrification": _parse_electrification(tags.get("electrified")),
+        "usage": usage,
+    }

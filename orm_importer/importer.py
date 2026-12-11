@@ -9,7 +9,8 @@ from urllib.request import Request
 import networkx as nx
 import overpy
 from orm_importer.local_source import load_from_osm_file
-from orm_importer.utils import (dist_edge, get_additional_signals,
+from orm_importer.utils import (dist_edge, edge_attributes_from_tags,
+                                get_additional_signals,
                                 get_opposite_edge_pairs,
                                 get_signal_classification_number,
                                 get_signal_direction, get_signal_function,
@@ -336,8 +337,7 @@ class ORMImporter:
                     )
                     if node_a and node_b and self._should_add_edge(node_a, node_b, path):
                         self.paths[(node_a, node_b)].append(path)
-                        current_edge = model.Edge(node_a, node_b, tags=tags)
-                        print(current_edge.tags)
+                        current_edge = model.Edge(node_a, node_b, **edge_attributes_from_tags(tags))
                         if current_edge not in node_a.connected_edges:
                             node_a.connected_edges.append(current_edge)
                         if current_edge not in node_b.connected_edges:
@@ -345,7 +345,8 @@ class ORMImporter:
                         self.topology.add_edge(current_edge)
                         self._add_geo_nodes(path, current_edge)
                         current_edge.update_length()
-                        current_edge.maximum_speed = self._get_edge_speed(current_edge)
+                        if current_edge.maximum_speed is None:
+                            current_edge.maximum_speed = self._get_edge_speed(current_edge)
                         # self._add_signals(path, current_edge, node, next_top_node)
         
         print("all top and geo nodes created")
@@ -399,8 +400,9 @@ class ORMImporter:
                                 new_node.geo_node = Wgs84GeoNode(
                                     candidate.lat, candidate.lon, data_source="osm"
                                 ).to_dbref()
-                                new_edge = Edge(node, new_node)
-                                new_edge.maximum_speed = 160
+                                new_edge = Edge(node, new_node, **edge_attributes_from_tags(way.tags))
+                                if new_edge.maximum_speed is None:
+                                    new_edge.maximum_speed = 160
                                 new_edge.update_length()
                                 if new_edge not in node.connected_edges:
                                     node.connected_edges.append(new_edge)
